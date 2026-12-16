@@ -1,55 +1,58 @@
 # gittok
 
-Credenciales de Git por organización y por repositorio para GitHub, mediante un
-git credential helper **fail-closed**. Cada máquina guarda sus propios tokens
-(fine-grained PATs) y `gittok` entrega a git únicamente el token que corresponde,
-o ninguno.
+Per-organization and per-repository Git credentials for GitHub, provided by a
+**fail-closed** git credential helper. Each machine keeps its own tokens
+(fine-grained PATs) and `gittok` hands git exactly the matching token, or none
+at all.
 
-## Qué resuelve
+## What it solves
 
-- Varios tokens por organización en una misma máquina (misma cuenta de GitHub),
-  cada uno con su nombre y, opcionalmente, patrones de repositorio.
-- Control por máquina: solo existen los tokens que instalas en esa máquina; el
-  resto de orgs no reciben credenciales.
-- Selección determinista: gana la regla más específica (`repo` exacto > glob >
-  todos los repos). Si hay empate, se rechaza en vez de adivinar.
-- Secretos fuera del repositorio y de la config: keyring del SO por defecto, o
-  fichero cifrado con age como alternativa.
-- Integración con git en un paso (`gittok setup-git`) y diagnóstico (`doctor`).
+- Several tokens per organization on the same machine (from the same GitHub
+  account or different ones), each with its own name and optional repository
+  patterns.
+- Per-machine control: only the tokens you install on that machine exist there;
+  every other org gets no credentials.
+- Deterministic selection: the most specific rule wins (exact `repo` > glob >
+  all repositories). Ties are refused instead of guessed.
+- Secrets kept out of repositories and config: OS keyring by default, or an
+  age-encrypted file as fallback.
+- One-step git integration (`gittok setup-git`) and diagnostics (`doctor`).
 
-## Instalación
+## Installation
 
 ```sh
-cargo install --path /home/x/github/gittok
-# o usar el binario ya compilado:
-# /home/x/github/gittok/target/release/gittok
+# from a clone of this repository
+cargo install --path .
+
+# or directly from GitHub
+cargo install --git https://github.com/x-ports/gittok
 ```
 
-También funciona como symlink llamado `git-credential-gittok` (git lo invocaría
-directamente si lo pones en el PATH), pero `setup-git` configura la ruta absoluta
-del binario, así que no es necesario.
+It also works through a symlink named `git-credential-gittok` (git invokes it
+directly when it is on `PATH`), but `setup-git` configures the absolute path of
+the binary, so that is not required.
 
-## Inicio rápido
+## Quick start
 
 ```sh
-gittok init --machine portatil
-gittok token add acme --expires 2027-03-16          # pide el token (entrada oculta) o por stdin
+gittok init --machine laptop
+gittok token add acme --expires 2027-03-16   # hidden prompt, or read from stdin
 gittok setup-git
 gittok doctor
 ```
 
-`token add` lee el token de la terminal sin mostrarlo; si stdin no es una
-terminal (tubería, CI) lo lee de stdin:
+`token add` prompts for the token without echoing it; when stdin is not a
+terminal (pipe, CI), it reads it from stdin:
 
 ```sh
 printf '%s' "$GITHUB_PAT_ACME" | gittok token add acme --expires 2027-03-16
 ```
 
-## Varios tokens para una misma organización
+## Multiple tokens for the same organization
 
-El nombre por defecto del token es el de la org (`acme`). Para añadir más tokens
-a la misma org usa `--name` y, si quieres acotar por repositorio, `--repo`
-(repetible, admite `*`):
+The default token name is the org name (`acme`). To add more tokens to the same
+org use `--name` and, to scope by repository, `--repo` (repeatable, supports
+`*`):
 
 ```sh
 gittok token add acme --name acme-infra --repo 'infra-*' --repo 'deploy-*' --expires 2027-03-16
@@ -57,64 +60,55 @@ gittok token add acme --name acme-deploy-prod --repo deploy-prod --expires 2027-
 gittok token list
 ```
 
-Ejemplo de enrutado resultante:
+Resulting routing example:
 
-| URL pedida por git              | Token usado        | Motivo                    |
+| URL requested by git            | Token used         | Reason                    |
 |---------------------------------|--------------------|---------------------------|
-| `github.com/acme/deploy-prod`   | `acme-deploy-prod` | nombre de repo exacto     |
+| `github.com/acme/deploy-prod`   | `acme-deploy-prod` | exact repository name     |
 | `github.com/acme/infra-db`      | `acme-infra`       | glob `infra-*`            |
-| `github.com/acme/app`           | `acme`             | coincide con todos        |
-| `github.com/acme/infra-db` si `acme-infra` está deshabilitado o caducado | ninguno | no se cae al token genérico |
-| `github.com/acme/infra-db` con dos tokens `infra-*` | ninguno | ambigüedad: fail-closed |
+| `github.com/acme/app`           | `acme`             | matches all repos         |
+| `github.com/acme/infra-db` when `acme-infra` is disabled or expired | none | no fallback to the generic token |
+| `github.com/acme/infra-db` with two `infra-*` tokens | none | ambiguous: fail-closed |
 
-Los tokens pueden crearse desde la misma cuenta de GitHub (`x@xscriptor.com`):
-git recibe el token como `password` y `x-access-token` como `username`; lo que
-identifica la cuenta y los permisos es el propio token. Detalles en
-[docs/es/routing.md](docs/es/routing.md).
+Tokens may be created by the same GitHub account: git receives the token as
+`password` and `x-access-token` as `username`; the token itself identifies the
+account and permissions. See [docs/en/routing.md](docs/en/routing.md) for
+details.
 
-## Comandos
+## Commands
 
-| Comando | Descripción |
+| Command | Description |
 |---|---|
-| `gittok init [--machine NOMBRE]` | Crea `config.toml` para esta máquina. |
-| `gittok token add <org> [--name N] [--host H] [--username U] [--repo PATRON]... [--expires YYYY-MM-DD] [--note TEXTO] [--backend auto\|keyring\|file] [--force] [--token-stdin]` | Añade un token; con `--force` rota el existente con ese nombre. Sin `--repo`, aplica a todos los repos de la org. |
-| `gittok token list [--json]` | Lista metadatos (nunca secretos). `--json` para scripts. |
-| `gittok token remove <org> [--name N] [--host H]` | Borra el token y su secreto. |
-| `gittok allow <org> [--name N]` / `gittok deny <org> [--name N]` | Habilita o deshabilita un token en esta máquina sin borrar el secreto. |
-| `gittok setup-git` | Configura git global: helper `gittok` fail-closed y `useHttpPath` para los hosts configurados. |
-| `gittok doctor` | Comprueba config, secretos, conflictos de reglas, caducidad y configuración de git. |
-| `gittok git-credential get\|store\|erase` | Protocolo interno que git invoca. `store`/`erase` no hacen nada. |
+| `gittok init [--machine NAME]` | Create `config.toml` for this machine. |
+| `gittok token add <org> [--name N] [--host H] [--username U] [--repo PATTERN]... [--expires YYYY-MM-DD] [--note TEXT] [--backend auto\|keyring\|file] [--force] [--token-stdin]` | Add a token; with `--force` rotate the existing token with that name. Without `--repo`, it applies to all repos in the org. |
+| `gittok token list [--json]` | List metadata (never secrets). `--json` for scripts. |
+| `gittok token remove <org> [--name N] [--host H]` | Delete the token and its secret. |
+| `gittok allow <org> [--name N]` / `gittok deny <org> [--name N]` | Enable or disable a token on this machine without deleting its secret. |
+| `gittok setup-git` | Configure global git: fail-closed `gittok` helper and `useHttpPath` for managed hosts. |
+| `gittok doctor` | Check config, secrets, rule conflicts, expiry and git configuration. |
+| `gittok git-credential get\|store\|erase` | Internal protocol invoked by git. `store`/`erase` are no-ops. |
 
-Cuando una org tiene varios tokens, `allow`, `deny` y `token remove` exigen
-`--name`; si solo hay uno, `--name` es opcional. Los repos remotos deben ser
-HTTPS (`https://github.com/org/repo.git`); los remotos SSH no pasan por el
-helper.
+When an org has several tokens, `allow`, `deny` and `token remove` require
+`--name`; with a single token, `--name` is optional. Remotes must use HTTPS
+(`https://github.com/org/repo.git`); SSH remotes bypass the helper.
 
-Para que un push (`git push`) funcione automáticamente basta con haber ejecutado
-`gittok setup-git` una vez: git llama al helper, este devuelve el token adecuado
-y, si la org/repo no está configurada, deshabilitada, caducada o es ambigua, git
-falla la autenticación (no hay otros helpers que la rescaten). En entornos no
-interactivos conviene además `GIT_TERMINAL_PROMPT=0`.
+To make `git push` work automatically, running `gittok setup-git` once is
+enough: git calls the helper, the helper returns the right token, and if the
+org/repo is unconfigured, disabled, expired or ambiguous, git authentication
+fails (there are no other helpers to rescue it). In non-interactive
+environments, also set `GIT_TERMINAL_PROMPT=0`.
 
-## Dónde se guarda
+## Where data lives
 
-- Config: `~/.config/gittok/config.toml` (Linux; `ProjectDirs` en macOS/Windows).
-- Secreto (por defecto): keyring del SO, servicio `gittok`, cuenta
-  `host/org/name`.
-- Secreto (backend `file`): `~/.local/share/gittok/secrets/<clave>.age` cifrado
-  con age (identidad post-cuántica híbrida en `~/.local/share/gittok/identity.txt`).
-- Backup de helpers de git reemplazados por `setup-git`:
+- Config: `~/.config/gittok/config.toml` (Linux; `ProjectDirs` on macOS/Windows).
+- Secret (default): OS keyring, service `gittok`, account `host/org/name`.
+- Secret (`file` backend): `~/.local/share/gittok/secrets/<key>.age` encrypted
+  with age (hybrid post-quantum identity in `~/.local/share/gittok/identity.txt`).
+- Backup of git helpers replaced by `setup-git`:
   `~/.config/gittok/git-helper-backup.txt`.
-- Permisos: directorios `0700`, ficheros `0600`.
+- Permissions: directories `0700`, files `0600`.
 
-## Documentación
-
-Español (`docs/es/`):
-
-- [Cheatsheet](docs/es/cheatsheet.md): todos los comandos y opciones con su propósito y recetas rápidas.
-- [Arquitectura](docs/es/architecture.md): capas, carpetas, flujo del helper, escrituras atómicas y esquema de config.
-- [Enrutado](docs/es/routing.md): reglas de selección de token, patrones, precedencia y conflictos.
-- [Seguridad](docs/es/security.md): modelo de amenaza, controles, rotación y limitaciones conocidas.
+## Documentation
 
 English (`docs/en/`):
 
@@ -123,7 +117,14 @@ English (`docs/en/`):
 - [Routing](docs/en/routing.md): token selection rules, patterns, precedence and conflicts.
 - [Security](docs/en/security.md): threat model, controls, rotation and known limitations.
 
-## Desarrollo
+Español (`docs/es/`):
+
+- [Cheatsheet](docs/es/cheatsheet.md): todos los comandos y opciones con su propósito y recetas rápidas.
+- [Arquitectura](docs/es/architecture.md): capas, carpetas, flujo del helper, escrituras atómicas y esquema de config.
+- [Enrutado](docs/es/routing.md): reglas de selección de token, patrones, precedencia y conflictos.
+- [Seguridad](docs/es/security.md): modelo de amenaza, controles, rotación y limitaciones conocidas.
+
+## Development
 
 ```sh
 cargo fmt --check
